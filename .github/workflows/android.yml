@@ -26,14 +26,16 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Build debug APK
+      - name: Restore full Arabic accounting app assets
         run: |
-          chmod +x ./gradlew 2>/dev/null || true
-          gradle --version
-          gradle :app:assembleDebug
+          base64 -d app/src/main/assets/index.html.gz.b64 | gzip -dc > app/src/main/assets/index.html
+          test -s app/src/main/assets/index.html
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Hisabati-debug-apk
+          name: Hisabati-full-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 30
