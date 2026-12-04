@@ -1,127 +1,107 @@
 package com.hisabati.app
 
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.launch
-import java.text.NumberFormat
-import java.util.Locale
+import android.os.Environment
+import android.print.PrintAttributes
+import android.print.PrintManager
+import android.provider.MediaStore
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.Toast
+import java.io.File
+import java.io.FileOutputStream
+import android.util.Base64
 
-class MainActivity : ComponentActivity() {
+class MainActivity : Activity() {
+    private lateinit var root: FrameLayout
+    private lateinit var web: WebView
+    private var chooser: ValueCallback<Array<Uri>>? = null
+    private val chooserRequest = 4107
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val dao = AppDatabase.get(this).transactionDao()
-        setContent {
-            val vm: AccountsViewModel = viewModel(factory = AccountsViewModel.Factory(dao))
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                MaterialTheme {
-                    Surface(Modifier.fillMaxSize()) { AccountsScreen(vm) }
-                }
+        root = FrameLayout(this)
+        web = WebView(this)
+        root.addView(web, FrameLayout.LayoutParams(-1, -1))
+        setContentView(root)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.databaseEnabled = true
+        web.settings.allowFileAccess = true
+        web.settings.allowContentAccess = true
+        web.addJavascriptInterface(Bridge(this), "Android")
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                if (url.startsWith("file:") || url.startsWith("about:")) return false
+                return try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))); true } catch (_: Exception) { true }
             }
         }
-    }
-}
-
-class AccountsViewModel(private val dao: TransactionDao) : ViewModel() {
-    val entries = dao.observeAll()
-    val balance = dao.observeBalance()
-    val income = dao.observeIncome()
-    val expense = dao.observeExpense()
-
-    fun add(title: String, amount: Double, type: String) {
-        if (title.isBlank() || amount <= 0.0) return
-        viewModelScope.launch { dao.insert(Transaction(title = title.trim(), amount = amount, type = type)) }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                chooser?.onReceiveValue(null)
+                chooser = callback
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/json" }
+                startActivityForResult(intent, chooserRequest)
+                return true
+            }
+        }
+        web.loadUrl("file:///android_asset/index.html")
     }
 
-    class Factory(private val dao: TransactionDao) : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = AccountsViewModel(dao) as T
+    @Deprecated("Deprecated in Android API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == chooserRequest) {
+            chooser?.onReceiveValue(if (resultCode == RESULT_OK && data?.data != null) arrayOf(data.data!!) else null)
+            chooser = null
+        }
     }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AccountsScreen(vm: AccountsViewModel) {
-    val entries by vm.entries.collectAsStateWithLifecycle(initialValue = emptyList())
-    val balance by vm.balance.collectAsStateWithLifecycle(initialValue = 0.0)
-    val income by vm.income.collectAsStateWithLifecycle(initialValue = 0.0)
-    val expense by vm.expense.collectAsStateWithLifecycle(initialValue = 0.0)
-    var title by remember { mutableStateOf("") }
-    var amount by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf("INCOME") }
-    val fmt = remember { NumberFormat.getNumberInstance(Locale("ar")) }
+    override fun onBackPressed() { if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed() }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("حساباتي") }) }) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(18.dp)) {
-                        Text("الرصيد الحالي", style = MaterialTheme.typography.titleMedium)
-                        Text(fmt.format(balance) + " ", style = MaterialTheme.typography.headlineLarge)
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("الإيرادات: " + fmt.format(income))
-                            Text("المصروفات: " + fmt.format(expense))
-                        }
+    class Bridge(private val activity: MainActivity) {
+        @JavascriptInterface fun openUrl(url: String) {
+            activity.runOnUiThread { try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) { Toast.makeText(activity, "تعذر فتح الرابط", Toast.LENGTH_SHORT).show() } }
+        }
+        @JavascriptInterface fun saveBackup(fileName: String, encoded: String) {
+            try {
+                val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                val safe = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, safe); put(MediaStore.Downloads.MIME_TYPE, "application/json"); put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS) }
+                    val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException()
+                    activity.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw IllegalStateException()
+                } else {
+                    val folder = activity.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: throw IllegalStateException()
+                    if (!folder.exists()) folder.mkdirs()
+                    FileOutputStream(File(folder, safe)).use { it.write(bytes) }
+                }
+                activity.runOnUiThread { Toast.makeText(activity, "تم حفظ النسخة الاحتياطية في التنزيلات", Toast.LENGTH_LONG).show() }
+            } catch (_: Exception) { activity.runOnUiThread { Toast.makeText(activity, "تعذر حفظ النسخة الاحتياطية", Toast.LENGTH_LONG).show() } }
+        }
+        @JavascriptInterface fun printHTML(html: String) {
+            activity.runOnUiThread {
+                val printView = WebView(activity)
+                activity.root.addView(printView, FrameLayout.LayoutParams(1, 1))
+                printView.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        try {
+                            val manager = activity.getSystemService(Context.PRINT_SERVICE) as PrintManager
+                            manager.print("حساباتي", printView.createPrintDocumentAdapter("حساباتي"), PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).setResolution(PrintAttributes.Resolution("hisabati", "Default", 300, 300)).setMinMargins(PrintAttributes.Margins.NO_MARGINS).build())
+                        } catch (_: Exception) { Toast.makeText(activity, "تعذرت الطباعة", Toast.LENGTH_SHORT).show() }
                     }
                 }
-            }
-            item { Text("إضافة حركة مالية", style = MaterialTheme.typography.titleLarge) }
-            item {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("البيان") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            }
-            item {
-                OutlinedTextField(value = amount, onValueChange = { amount = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("المبلغ") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth(), singleLine = true)
-            }
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(selected = type == "INCOME", onClick = { type = "INCOME" }, label = { Text("إيراد") })
-                    Spacer(Modifier.width(8.dp))
-                    FilterChip(selected = type == "EXPENSE", onClick = { type = "EXPENSE" }, label = { Text("مصروف") })
-                    Spacer(Modifier.weight(1f))
-                    Button(onClick = {
-                        vm.add(title, amount.toDoubleOrNull() ?: 0.0, type)
-                        title = ""; amount = ""
-                    }, enabled = title.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Text("حفظ")
-                    }
-                }
-            }
-            item { Text("آخر الحركات", style = MaterialTheme.typography.titleLarge) }
-            if (entries.isEmpty()) item { Text("لا توجد حركات بعد. أضف أول إيراد أو مصروف.") }
-            items(entries, key = { it.id }) { entry ->
-                Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(entry.title, style = MaterialTheme.typography.titleMedium)
-                            Text(if (entry.type == "INCOME") "إيراد" else "مصروف", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text((if (entry.type == "INCOME") "+" else "−") + fmt.format(entry.amount))
-                    }
-                }
+                printView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
             }
         }
     }
