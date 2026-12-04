@@ -58,6 +58,7 @@ class AccountsViewModel(private val dao: TransactionDao) : ViewModel() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountsScreen(vm: AccountsViewModel) {
     val entries by vm.entries.collectAsStateWithLifecycle(initialValue = emptyList())
